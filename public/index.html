@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Шахматы и русские шашки для двоих. Пригласите друга по ссылке или играйте на одном экране.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#f6f7f2">
+  <title>Два хода — шахматы и шашки онлайн</title>
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Два хода, главная">
+        <img src="./mark.svg" width="38" height="38" alt="">
+        <span>Два хода</span>
+      </a>
+      <button class="outline-button rules-button" type="button" data-open-rules><span data-icon="book"></span> Правила</button>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">Время <em>партии.</em></h1>
+      <p>Шахматы и шашки для двоих. Выберите игру и сделайте первый ход.</p>
+    </section>
+    <div class="workspace">
+      <section class="game" aria-label="Игровая доска">
+        <div id="top-player" class="player"></div>
+        <div class="board-frame">
+          <div class="board" id="board" role="group" aria-label="Шахматная доска"></div>
+        </div>
+        <div id="bottom-player" class="player"></div>
+      </section>
+      <aside class="sidebar" aria-label="Управление партией">
+        <section class="card mode-card">
+          <h2>Режим игры</h2>
+          <div class="mode-options" id="mode-options" role="group" aria-label="Режим игры">
+            <button type="button" class="mode-option" data-mode="chess" aria-pressed="true"><span class="mode-icon" data-icon="chess"></span><span class="mode-copy"><strong>Шахматы</strong><small>Классическая партия</small></span><i class="radio"></i></button>
+            <button type="button" class="mode-option" data-mode="checkers" aria-pressed="false"><span class="mode-icon" data-icon="checkers"></span><span class="mode-copy"><strong>Шашки</strong><small>Русские шашки</small></span><i class="radio"></i></button>
+            <button type="button" class="mode-option" data-mode="series" aria-pressed="false"><span class="mode-icon" data-icon="series"></span><span class="mode-copy"><strong>Серия</strong><small>Шахматы, затем шашки</small></span><i class="radio"></i></button>
+          </div>
+        </section>
+        <section class="card invite-card" aria-labelledby="invite-title">
+          <div class="invite-head"><span class="invite-icon" data-icon="people"></span><div><h2 id="invite-title">Игра с другом</h2><p id="online-description">Пригласите друга по ссылке.</p></div></div>
+          <button type="button" class="primary-button" id="invite"><span data-icon="link"></span><span id="invite-label">Создать приглашение</span></button>
+          <div id="invite-link-line" class="invite-link-line" hidden><label class="sr-only" for="room-link">Ссылка на комнату</label><input id="room-link" readonly></div>
+          <button type="button" class="text-button exit-button" id="exit-room" hidden>Вернуться к игре на одном экране</button>
+        </section>
+        <section class="card history-card">
+          <div class="history-head"><h2><span data-icon="history"></span> Ходы</h2><span id="stage-label" hidden></span></div>
+          <div id="history" class="history"></div>
+        </section>
+      </aside>
+    </div>
+    <div class="board-toolbar">
+      <p id="game-status" aria-live="polite"></p>
+      <div class="board-actions">
+        <button type="button" class="outline-button icon-button" id="flip" aria-label="Перевернуть доску" title="Перевернуть доску"><span data-icon="flip"></span></button>
+        <button type="button" class="outline-button icon-button" id="manage" aria-label="Управление партией" title="Управление партией"><span data-icon="more"></span></button>
+      </div>
+    </div>
+  </main>
+  <footer class="footer"><div><span>Два хода</span><span>Шахматы и русские шашки</span></div></footer>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <dialog id="rules-dialog" aria-labelledby="rules-title">
+    <div class="dialog-body">
+      <div class="dialog-head"><h2 id="rules-title">Правила игры</h2><button class="outline-button icon-button" type="button" data-close="rules-dialog" aria-label="Закрыть"><span data-icon="close"></span></button></div>
+      <h3>Шахматы</h3>
+      <p>Белые ходят первыми. Чтобы сделать ход, выберите фигуру и одну из отмеченных клеток. Побеждает тот, кто поставит мат. Рокировка, взятие на проходе и превращение пешки доступны, когда их разрешают правила.</p>
+      <h3>Русские шашки</h3>
+      <p>Обычная шашка ходит по диагонали вперёд и бьёт в обе стороны. Взятие обязательно. Если той же фигурой можно продолжить взятие, ход продолжается. На последней горизонтали шашка сразу становится дамкой. Дамка ходит и бьёт по свободной диагонали на любое допустимое расстояние.</p>
+      <h3>Серия</h3>
+      <p>Сначала сыграйте в шахматы, затем в шашки с тем же соперником. Во второй партии цвета меняются. Победа приносит одно очко, ничья — по половине очка обоим игрокам.</p>
+    </div>
+  </dialog>
+  <dialog id="manage-dialog" aria-labelledby="manage-title">
+    <div class="dialog-body">
+      <div class="dialog-head"><h2 id="manage-title">Партия</h2><button class="outline-button icon-button" type="button" data-close="manage-dialog" aria-label="Закрыть"><span data-icon="close"></span></button></div>
+      <p id="manage-description"></p>
+      <div class="dialog-actions" id="manage-actions"></div>
+    </div>
+  </dialog>
+  <dialog id="promotion-dialog" aria-labelledby="promotion-title">
+    <div class="dialog-body">
+      <div class="dialog-head"><h2 id="promotion-title">Превращение пешки</h2><button class="outline-button icon-button" type="button" data-close="promotion-dialog" aria-label="Закрыть"><span data-icon="close"></span></button></div>
+      <div class="promotion-options" id="promotion-options"></div>
+    </div>
+  </dialog>
+  <dialog id="join-dialog" aria-labelledby="join-title">
+    <div class="dialog-body">
+      <div class="dialog-head"><h2 id="join-title">Приглашение на партию</h2><button class="outline-button icon-button" type="button" id="decline" aria-label="Закрыть"><span data-icon="close"></span></button></div>
+      <p id="join-description">Друг приглашает вас сыграть.</p>
+      <button type="button" class="primary-button" id="join">Присоединиться</button>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "dva-hoda",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "db:generate": "drizzle-kit generate"
+  },
+  "type": "module",
+  "dependencies": {
+    "chess.js": "1.4.0"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.31.11",
+    "drizzle-orm": "0.45.4",
+    "esbuild": "0.28.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}
