@@ -5,15 +5,18 @@ import { chessPiece } from './pieces.js';
 const byId = (id) => document.getElementById(id);
 const board = byId('board');
 const modeOptions = byId('mode-options');
-const gameNames = { chess: 'Шахматы', checkers: 'Шашки' };
+const modeNames = { chess: 'Шахматы', checkers: 'Шашки', series: 'Шахматы, затем шашки' };
 const pieceNames = { p: 'пешка', n: 'конь', b: 'слон', r: 'ладья', q: 'ферзь', k: 'король' };
 const colorNames = { w: 'Белые', b: 'Чёрные' };
-const resultNames = { mate: 'Мат', blocked: 'Нет доступных ходов', resignation: 'Соперник сдался', stalemate: 'Пат', agreement: 'Ничья по соглашению', draw: 'Ничья' };
+const resultNames = { mate: 'Мат', blocked: 'Нет доступных ходов', resignation: 'Сдача партии', stalemate: 'Пат', agreement: 'Ничья по соглашению', draw: 'Ничья' };
 const invitePattern = /^[a-f0-9]{20}$/;
 const roomStorageKey = (id) => 'dva-hoda:room:' + id;
 const manage = byId('manage-dialog');
 const joinDialog = byId('join-dialog');
 const promotionDialog = byId('promotion-dialog');
+const resultOverlay = byId('result-overlay');
+const apiBase = new URL('/api/', document.querySelector('meta[name="game-api"]').content || location.origin);
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 let match = newMatch('chess');
 let view = position(match);
@@ -23,9 +26,20 @@ let flipped = false;
 let room = null;
 let busy = false;
 let connectionLost = false;
-let pollTimer;
+let watcher;
 let noticeTimer;
-let pendingMode = null;
+let resultDismissed = false;
+let optimisticMove = false;
+let boardColor;
+const squares = Array.from({ length: 64 }, (_, index) => {
+  const cell = document.createElement('button');
+  cell.type = 'button';
+  cell.dataset.index = index;
+  cell.dataset.square = squareName(index);
+  cell.className = 'square';
+  cell.classList.toggle('dark', (Math.floor(index / 8) + index % 8) % 2 === 1);
+  return cell;
+});
 
 document.querySelectorAll('[data-icon]').forEach((element) => { element.innerHTML = icon(element.dataset.icon); });
 document.querySelectorAll('[data-close]').forEach((element) => {
@@ -43,6 +57,7 @@ function notify(text) {
 
 function statusText() {
   if (room && !room.ready) return 'Ожидаем второго игрока';
+  if (room && !room.lobby.started) return 'Партия начнётся, когда оба игрока готовы';
   if (match.result) {
     const { winner, reason } = match.result;
     if (winner) return resultNames[reason] + ' · ' + (winner === 'w' ? 'Победили белые' : 'Победили чёрные');
@@ -55,7 +70,7 @@ function statusText() {
 }
 
 function mayMove() {
-  return !busy && !match.result && (!room || (room.ready && colorFor(room.player, match.stage) === view.turn));
+  return !busy && !match.result && (!room || (room.lobby.started && colorFor(room.player, match.stage) === view.turn));
 }
 
 function perspective() {
@@ -68,14 +83,13 @@ function renderPlayer(element, color) {
   const isYou = room && colorFor(room.player, match.stage) === color;
   const name = room ? (isYou ? 'Вы' : room.ready ? 'Друг' : 'Соперник') : colorNames[color];
   const subtitle = room ? colorNames[color] : 'Игрок ' + (colorFor(0, match.stage) === color ? '1' : '2');
-  const current = !match.result && (!room || room.ready) && view.turn === color;
+  const current = !match.result && (!room || room.lobby.started) && view.turn === color;
   element.innerHTML = '<div class="player-avatar ' + (color === 'b' ? 'dark' : '') + '">' + icon('player')
     + '</div><div class="player-copy"><div class="player-name">' + name + '</div><div class="player-color">' + subtitle
     + '</div></div>' + (current ? '<span class="turn-tag">Ходит</span>' : '');
 }
 
 function renderBoard() {
-  const restoreFocus = board.contains(document.activeElement);
   const ownColor = perspective();
   const canPlay = mayMove();
   const last = view.chain
@@ -83,9 +97,13 @@ function renderBoard() {
     : match.moves.at(-1);
   const legalFrom = new Set(canPlay ? view.legal.map((move) => move.from) : []);
   const possible = new Map(canPlay ? view.legal.filter((move) => move.from === selected).map((move) => [move.to, move]) : []);
-  const cells = [];
-
   board.setAttribute('aria-label', match.game === 'chess' ? 'Шахматная доска' : 'Шашечная доска');
+  if (boardColor !== ownColor) {
+    const active = board.contains(document.activeElement);
+    board.replaceChildren(...(ownColor === 'w' ? squares : [...squares].reverse()));
+    if (active) squares[focusSquare].focus({ preventScroll: true });
+    boardColor = ownColor;
+  }
   for (let visual = 0; visual < 64; visual++) {
     const index = ownColor === 'w' ? visual : 63 - visual;
     const name = squareName(index);
@@ -93,13 +111,8 @@ function renderBoard() {
     const checker = match.game === 'checkers';
     const removed = view.chain?.removed.includes(index);
     const target = possible.get(index);
-    const cell = document.createElement('button');
-    cell.type = 'button';
-    cell.dataset.index = index;
-    cell.dataset.square = name;
+    const cell = squares[index];
     cell.tabIndex = focusSquare === index ? 0 : -1;
-    cell.className = 'square';
-    cell.classList.toggle('dark', (Math.floor(index / 8) + index % 8) % 2 === 1);
     cell.classList.toggle('last', last?.from === index || last?.to === index);
     cell.classList.toggle('selected', selected === index);
     cell.classList.toggle('can-play', legalFrom.has(index) || Boolean(target));
@@ -108,13 +121,14 @@ function renderBoard() {
     cell.classList.toggle('occupied', Boolean(piece));
     cell.classList.toggle('capture', target?.victim != null);
     let label = name;
-    if (piece) {
+    if (piece && !removed) {
       const pieceName = checker ? (piece.length === 2 ? 'дамка' : 'шашка') : pieceNames[piece[1]];
       label += ', ' + pieceName + (piece[0] === 'w' ? ', белые' : ', чёрные');
     }
     if (target) label += ', доступный ход';
     cell.setAttribute('aria-label', label);
     if (selected === index) cell.setAttribute('aria-pressed', 'true');
+    else cell.removeAttribute('aria-pressed');
 
     const rank = visual % 8 === 0 ? '<span aria-hidden="true" class="coordinate rank">' + name[1] + '</span>' : '';
     const file = visual >= 56 ? '<span aria-hidden="true" class="coordinate file">' + name[0] + '</span>' : '';
@@ -123,11 +137,35 @@ function renderBoard() {
       figure = checker ? '<span aria-hidden="true" class="checker ' + (piece[0] === 'b' ? 'black' : '') + '">'
         + (piece.length === 2 ? icon('crown') : '') + '</span>' : chessPiece(piece);
     }
-    cell.innerHTML = rank + file + figure;
-    cells.push(cell);
+    const markup = rank + file + figure;
+    if (cell.renderedMarkup !== markup) {
+      cell.innerHTML = markup;
+      cell.renderedMarkup = markup;
+    }
   }
-  board.replaceChildren(...cells);
-  if (restoreFocus) board.querySelector('[tabindex="0"]')?.focus({ preventScroll: true });
+}
+
+function animateMove(previous, next) {
+  if (reducedMotion.matches || previous.game !== next.game || previous.stage !== next.stage) return;
+  const previousChain = previous.checkers?.chain?.path;
+  const chain = next.checkers?.chain?.path;
+  const last = next.moves.at(-1);
+  const from = chain?.at(-2) ?? previousChain?.at(-1) ?? last?.from;
+  const to = chain?.at(-1) ?? last?.to;
+  if (from === undefined || to === undefined) return;
+  if (!chain && next.moves.length !== previous.moves.length + 1) return;
+  if (chain && chain.length !== (previousChain?.length ?? 1) + 1) return;
+
+  const figure = squares[to].querySelector('.piece, .checker');
+  if (!figure?.animate) return;
+  const start = squares[from].getBoundingClientRect();
+  const end = squares[to].getBoundingClientRect();
+  squares[to].classList.add('piece-moving');
+  const animation = figure.animate([
+    { transform: 'translate(' + (start.x - end.x) + 'px, ' + (start.y - end.y) + 'px)' },
+    { transform: 'translate(0, 0)' },
+  ], { duration: 155, easing: 'cubic-bezier(.2,.7,.25,1)' });
+  animation.finished.catch(() => {}).then(() => squares[to].classList.remove('piece-moving'));
 }
 
 function renderHistory() {
@@ -173,15 +211,73 @@ function renderHistory() {
     element.after(actions);
   }
   actions.replaceChildren();
-  if (match.result) {
-    const result = document.createElement('p');
-    result.textContent = statusText();
-    actions.append(result, actionButton(nextLabel(), () => sendAction({ type: 'next' }), true));
-  } else if (room?.ready && match.drawOffer === other(colorFor(room.player, match.stage))) {
+  if (match.result && resultDismissed) {
+    actions.append(actionButton('Показать итог партии', () => {
+      resultDismissed = false;
+      render();
+      byId('hide-result').focus();
+    }, true));
+  } else if (room?.lobby.started && match.drawOffer === other(colorFor(room.player, match.stage))) {
     const offer = document.createElement('p');
     offer.textContent = 'Друг предлагает ничью.';
     actions.append(offer, actionButton('Принять ничью', () => sendAction({ type: 'draw' }), true));
   }
+}
+
+function renderResult() {
+  resultOverlay.hidden = !match.result || optimisticMove || resultDismissed;
+  if (resultOverlay.hidden) return;
+  const { winner, reason } = match.result;
+  const youWon = room && colorFor(room.player, match.stage) === winner;
+  byId('result-title').textContent = winner === null ? 'Ничья'
+    : room ? (youWon ? 'Вы победили!' : 'Друг победил')
+      : (winner === 'w' ? 'Победили белые!' : 'Победили чёрные!');
+  const game = match.game === 'chess' ? 'Шахматы' : 'Шашки';
+  const reasonLabel = reason === 'resignation' && room
+    ? (youWon ? 'Друг сдался' : 'Вы сдались') : resultNames[reason];
+  const details = [game, reasonLabel];
+  if (match.mode === 'series') {
+    const points = seriesScore(match);
+    if (room?.player === 1) points.reverse();
+    const label = match.stage ? 'Итог серии' : 'Счёт в серии';
+    details.push(label + ' ' + points.map((point) => String(point).replace('.', ',')).join(' : '));
+  }
+  byId('result-detail').textContent = details.join(' · ');
+  byId('result-next').textContent = nextLabel();
+  byId('result-next').disabled = busy;
+}
+
+function renderLobby() {
+  const waiting = Boolean(room && !room.lobby.started);
+  const linkVisible = Boolean(room && room.player === 0 && !room.ready);
+  document.querySelector('.shell').classList.toggle('is-lobby', waiting);
+  byId('lobby').hidden = !waiting;
+  byId('online-description').textContent = connectionLost ? 'Соединение потеряно. Подключаемся…'
+    : waiting ? (room.ready ? 'Друг присоединился к комнате.' : 'Ссылка готова. Ждём вашего друга.')
+      : room ? 'Вы играете онлайн.' : 'Пригласите друга по ссылке.';
+  byId('invite').hidden = Boolean(room) && !linkVisible;
+  byId('invite').disabled = busy;
+  byId('invite-label').textContent = room ? 'Скопировать ссылку' : 'Создать приглашение';
+  byId('invite-link-line').hidden = !linkVisible;
+  if (linkVisible) byId('room-link').value = inviteUrl(room.id);
+  byId('exit-room').hidden = !room;
+  byId('exit-room').disabled = busy;
+  if (!waiting) return;
+
+  const ownReady = room.lobby.accepted[room.player];
+  const friendReady = room.lobby.accepted[1 - room.player];
+  const modeName = match.stage ? 'Шашки' : modeNames[match.mode];
+  byId('lobby-hint').textContent = match.stage ? 'Вторая партия серии. Подтвердите готовность.'
+    : 'Выберите режим и нажмите «Готов».';
+  byId('lobby-hint').textContent += ' ' + modeName + '.';
+  byId('you-ready').textContent = ownReady ? 'Вы готовы' : 'Вы не готовы';
+  byId('friend-ready').textContent = !room.ready ? 'Ждём друга' : friendReady ? 'Друг готов' : 'Друг не готов';
+  byId('you-ready').classList.toggle('accepted', ownReady);
+  byId('friend-ready').classList.toggle('accepted', friendReady);
+  const button = byId('ready-button');
+  button.textContent = ownReady ? 'Отменить готовность' : 'Готов';
+  button.setAttribute('aria-pressed', String(ownReady));
+  button.disabled = busy || !room.ready;
 }
 
 function render({ history = true } = {}) {
@@ -192,35 +288,38 @@ function render({ history = true } = {}) {
   if (history) renderHistory();
   for (const button of modeOptions.querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.mode === match.mode));
-    button.disabled = Boolean(room) || busy;
+    button.disabled = busy || Boolean(room && (room.lobby.started || match.stage));
   }
-  const linkVisible = Boolean(room && room.player === 0 && !room.ready);
-  byId('online-description').textContent = connectionLost ? 'Соединение потеряно. Подключаемся…'
-    : room?.ready ? 'Друг в комнате. Играйте онлайн.'
-    : room ? 'Ссылка готова. Ждём вашего друга.' : 'Пригласите друга по ссылке.';
-  byId('invite-label').textContent = room ? (room.ready ? 'Друг присоединился' : 'Скопировать ссылку') : 'Создать приглашение';
-  byId('invite').disabled = busy || Boolean(room?.ready);
-  byId('invite-link-line').hidden = !linkVisible;
-  if (linkVisible) byId('room-link').value = inviteUrl(room.id);
-  byId('exit-room').hidden = !room;
-  byId('exit-room').disabled = busy;
+  renderLobby();
+  renderResult();
   byId('game-status').textContent = statusText();
 }
 
-function updateMatch(next) {
+function updateMatch(next, { animate = true } = {}) {
+  const previous = match;
   match = next;
+  if (!match.result || !previous.result) resultDismissed = false;
   view = position(match);
   selected = view.chain?.path.at(-1) ?? null;
   render();
+  if (animate) animateMove(previous, next);
 }
 
 function restoreRoom(data, token) {
-  if (room?.id === data.id && room.version > data.version) return;
-  room = { id: data.id, token, player: data.player, version: data.version, ready: data.ready };
-  localStorage.setItem(roomStorageKey(data.id), token);
+  const sameRoom = room?.id === data.id;
+  if (sameRoom && room.version > data.version) return;
+  const started = sameRoom && !room.lobby.started && data.lobby.started;
+  if (!sameRoom) {
+    localStorage.setItem(roomStorageKey(data.id), token);
+    resultDismissed = false;
+  }
+  room = { id: data.id, token, player: data.player, version: data.version, ready: data.ready, lobby: data.lobby };
   const url = new URL(location.href);
   if (url.searchParams.get('room') !== data.id) history.replaceState(null, '', inviteUrl(data.id));
-  updateMatch(data.match);
+  updateMatch(data.match, { animate: sameRoom });
+  if (started && window.matchMedia('(max-width: 650px)').matches) {
+    requestAnimationFrame(() => board.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' }));
+  }
 }
 
 function inviteUrl(id) {
@@ -232,27 +331,30 @@ function inviteUrl(id) {
 }
 
 function leaveRoom() {
-  clearTimeout(pollTimer);
+  stopWatching();
   room = null;
   busy = false;
+  optimisticMove = false;
   connectionLost = false;
   flipped = false;
   const url = new URL(location.href);
   url.searchParams.delete('room');
   history.replaceState(null, '', url.href);
-  updateMatch(newMatch(match.mode));
+  updateMatch(newMatch(match.mode), { animate: false });
 }
 
-async function api(path, { data, token } = {}) {
+async function api(path, { data, token, version, signal } = {}) {
   const headers = {};
   if (token) headers.authorization = 'Bearer ' + token;
   if (data !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetch('./api/' + path, {
+  if (version !== undefined) headers['x-room-version'] = String(version);
+  const timeout = AbortSignal.timeout(8000);
+  const response = await fetch(new URL(path, apiBase), {
     method: data === undefined ? 'GET' : 'POST',
     headers,
     body: data === undefined ? undefined : JSON.stringify(data),
     cache: 'no-store',
-    signal: AbortSignal.timeout(8000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (response.status === 204) return null;
   const body = await response.json().catch(() => ({}));
@@ -264,38 +366,49 @@ async function api(path, { data, token } = {}) {
   return body;
 }
 
-function schedulePoll() {
-  clearTimeout(pollTimer);
-  if (room) pollTimer = setTimeout(poll, 1200);
+function stopWatching() {
+  watcher?.abort();
+  watcher = null;
 }
 
-async function poll() {
-  const current = room;
-  if (!current) return;
-  if (busy) {
-    schedulePoll();
-    return;
-  }
-  try {
-    const data = await api('rooms/' + current.id + '?version=' + current.version, { token: current.token });
-    if (room?.id !== current.id) return;
-    const recovered = connectionLost;
-    connectionLost = false;
-    if (data && room.version < data.version) restoreRoom(data, current.token);
-    else if (recovered) render({ history: false });
-  } catch (error) {
-    if (room?.id !== current.id) return;
-    if ([403, 404].includes(error.status)) {
-      leaveRoom();
-      notify(error.message);
-    } else if (!connectionLost) {
-      connectionLost = true;
-      render({ history: false });
+async function watchRoom(signal) {
+  while (room && !signal.aborted) {
+    const current = room;
+    try {
+      const data = await api('rooms/' + current.id + '/watch', {
+        token: current.token, version: current.version, signal,
+      });
+      if (signal.aborted || room?.id !== current.id) return;
+      const recovered = connectionLost;
+      connectionLost = false;
+      if (data && room.version < data.version) restoreRoom(data, current.token);
+      else if (recovered) render({ history: false });
+    } catch (error) {
+      if (signal.aborted || room?.id !== current.id) return;
+      if ([403, 404].includes(error.status)) {
+        leaveRoom();
+        notify(error.message);
+        return;
+      }
+      if (!connectionLost) {
+        connectionLost = true;
+        render({ history: false });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 750));
     }
-  } finally {
-    schedulePoll();
   }
 }
+
+function startWatching() {
+  if (!room || watcher || document.hidden) return;
+  watcher = new AbortController();
+  watchRoom(watcher.signal);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopWatching();
+  else startWatching();
+});
 
 async function sendAction(action) {
   if (busy) return;
@@ -306,19 +419,31 @@ async function sendAction(action) {
   }
 
   const current = room;
+  const previous = match;
   busy = true;
-  render();
+  const prediction = action.type === 'move' && playAction(match, action, colorFor(current.player, match.stage));
+  optimisticMove = Boolean(prediction);
+  if (prediction) updateMatch(prediction);
+  else render();
   try {
     const response = await api('rooms/' + current.id + '/action', {
       token: current.token, data: { ...action, version: current.version },
     });
-    if (room?.id === current.id) restoreRoom(response, current.token);
+    if (room?.id === current.id) {
+      optimisticMove = false;
+      restoreRoom(response, current.token);
+    }
   } catch (error) {
-    if (room?.id === current.id) notify(error.status ? error.message : 'Связь прервалась. Проверяем состояние партии.');
+    if (room?.id === current.id) {
+      optimisticMove = false;
+      if (prediction && room.version === current.version) updateMatch(previous, { animate: false });
+      notify(error.status ? error.message : 'Связь прервалась. Проверяем состояние партии.');
+    }
   } finally {
-    busy = false;
-    render();
-    schedulePoll();
+    if (room?.id === current.id) {
+      busy = false;
+      render();
+    }
   }
 }
 
@@ -394,16 +519,15 @@ function showManage(description, entries) {
 }
 
 byId('manage').addEventListener('click', () => {
-  pendingMode = null;
   if (match.result) {
     showManage(statusText(), [[nextLabel(), () => sendAction({ type: 'next' }), true]]);
-  } else if (room?.ready) {
+  } else if (room?.lobby.started) {
     const color = colorFor(room.player, match.stage);
     const entries = match.drawOffer === color ? [] : [[match.drawOffer ? 'Принять ничью' : 'Предложить ничью', () => sendAction({ type: 'draw' })]];
     entries.push(['Сдаться', () => showManage('Соперник выиграет эту партию.', [['Подтвердить', () => sendAction({ type: 'resign' }), true]])]);
     showManage(match.drawOffer === color ? 'Предложение ничьей отправлено.' : 'Выберите действие.', entries);
   } else if (room) {
-    showManage('Партия начнётся, когда друг откроет приглашение и присоединится.', []);
+    showManage('Партия начнётся, когда оба игрока нажмут «Готов».', []);
   } else {
     showManage('Игра на одном экране.', [
       ['Начать заново', () => showManage('Текущая позиция и список ходов будут сброшены.', [['Начать заново', () => updateMatch(newMatch(match.mode)), true]])],
@@ -415,13 +539,26 @@ byId('manage').addEventListener('click', () => {
 
 modeOptions.addEventListener('click', (event) => {
   const mode = event.target.closest('[data-mode]')?.dataset.mode;
-  if (!mode || mode === match.mode || room || busy) return;
+  if (!mode || mode === match.mode || busy) return;
+  if (room) {
+    if (!room.lobby.started && !match.stage) sendAction({ type: 'mode', mode });
+    return;
+  }
   if (!match.result && (match.moves.length || view.chain || match.stage)) {
-    pendingMode = mode;
-    showManage('Смена режима завершит текущую партию.', [['Сменить режим', () => updateMatch(newMatch(pendingMode)), true]]);
+    showManage('Смена режима завершит текущую партию.', [['Сменить режим', () => updateMatch(newMatch(mode)), true]]);
   } else {
     updateMatch(newMatch(mode));
   }
+});
+byId('ready-button').addEventListener('click', () => {
+  if (!room?.ready || room.lobby.started) return;
+  sendAction({ type: 'ready', accepted: !room.lobby.accepted[room.player], modeVersion: room.lobby.modeVersion });
+});
+byId('result-next').addEventListener('click', () => sendAction({ type: 'next' }));
+byId('hide-result').addEventListener('click', () => {
+  resultDismissed = true;
+  render();
+  byId('result-actions').querySelector('button').focus({ preventScroll: true });
 });
 byId('flip').addEventListener('click', () => { flipped = !flipped; render({ history: false }); });
 byId('exit-room').addEventListener('click', () => showManage('Вы сможете вернуться по той же ссылке, пока комната активна.', [
@@ -451,7 +588,7 @@ byId('invite').addEventListener('click', async () => {
     const data = await api('rooms', { data: { mode: match.mode } });
     restoreRoom(data, data.token);
     notify('Приглашение готово. Скопируйте ссылку для друга.');
-    schedulePoll();
+    startWatching();
   } catch (error) {
     notify(error.status ? error.message : 'Не удалось создать комнату. Проверьте подключение.');
   } finally {
@@ -473,7 +610,7 @@ async function joinRoom() {
       : await api('rooms/' + wantedRoom + '/join', { data: {} });
     joinDialog.close();
     restoreRoom(data, data.token ?? token);
-    schedulePoll();
+    startWatching();
   } catch (error) {
     if (error.status === 403 && token) localStorage.removeItem(roomStorageKey(wantedRoom));
     byId('join-description').textContent = error.status ? error.message : 'Соединение прервалось. Попробуйте ещё раз.';

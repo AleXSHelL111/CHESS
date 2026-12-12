@@ -1,4 +1,4 @@
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
 await build({
@@ -8,6 +8,20 @@ await build({
   minify: true,
   target: 'es2022',
 });
+
+if (process.argv.includes('--pages')) {
+  const apiOrigin = new URL(process.env.DVA_HODA_API_ORIGIN || 'https://dva-hoda.rightdandelion1.chatgpt.site').origin;
+  const html = await readFile('public/index.html', 'utf8');
+  await mkdir('dist/pages', { recursive: true });
+  await Promise.all([
+    writeFile('dist/pages/index.html', html.replace('name="game-api" content=""', 'name="game-api" content="' + apiOrigin + '"')),
+    cp('dist/client/app.js', 'dist/pages/app.js'),
+    cp('public/styles.css', 'dist/pages/styles.css'),
+    cp('public/mark.svg', 'dist/pages/mark.svg'),
+    writeFile('dist/pages/.nojekyll', ''),
+  ]);
+  process.exit(0);
+}
 
 await build({
   entryPoints: ['src/worker.js'],
@@ -22,7 +36,6 @@ await build({
     name: 'embed-browser-bundle',
     setup(build) {
       build.onLoad({ filter: /dist\/client\/app\.js$/ }, async ({ path }) => {
-        const { readFile } = await import('node:fs/promises');
         return { contents: await readFile(path, 'utf8'), loader: 'text' };
       });
     },

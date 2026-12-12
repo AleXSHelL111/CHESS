@@ -6,6 +6,7 @@
   <meta name="description" content="Шахматы и русские шашки для двоих. Пригласите друга по ссылке или играйте на одном экране.">
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#f6f7f2">
+  <meta name="game-api" content="">
   <title>Два хода — шахматы и шашки онлайн</title>
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
@@ -31,6 +32,17 @@
         <div id="top-player" class="player"></div>
         <div class="board-frame">
           <div class="board" id="board" role="group" aria-label="Шахматная доска"></div>
+          <section class="result-overlay" id="result-overlay" hidden aria-labelledby="result-title">
+            <div class="result-panel">
+              <button type="button" class="outline-button icon-button result-close" id="hide-result" aria-label="Посмотреть доску" title="Посмотреть доску"><span data-icon="close"></span></button>
+              <span class="result-icon" data-icon="trophy"></span>
+              <div aria-live="polite">
+                <h2 id="result-title"></h2>
+                <p id="result-detail"></p>
+              </div>
+              <button type="button" class="primary-button" id="result-next"></button>
+            </div>
+          </section>
         </div>
         <div id="bottom-player" class="player"></div>
       </section>
@@ -47,6 +59,14 @@
           <div class="invite-head"><span class="invite-icon" data-icon="people"></span><div><h2 id="invite-title">Игра с другом</h2><p id="online-description">Пригласите друга по ссылке.</p></div></div>
           <button type="button" class="primary-button" id="invite"><span data-icon="link"></span><span id="invite-label">Создать приглашение</span></button>
           <div id="invite-link-line" class="invite-link-line" hidden><label class="sr-only" for="room-link">Ссылка на комнату</label><input id="room-link" readonly></div>
+          <div class="lobby" id="lobby" hidden>
+            <p id="lobby-hint" aria-live="polite"></p>
+            <div class="ready-status" aria-label="Готовность игроков">
+              <span id="you-ready"></span>
+              <span id="friend-ready"></span>
+            </div>
+            <button type="button" class="primary-button" id="ready-button" aria-pressed="false">Готов</button>
+          </div>
           <button type="button" class="text-button exit-button" id="exit-room" hidden>Вернуться к игре на одном экране</button>
         </section>
         <section class="card history-card">
